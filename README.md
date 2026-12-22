@@ -13,6 +13,72 @@ All addresses use **RFC 5737** (`192.0.2.0/24`), locally administered QEMU MACs 
 
 ---
 
+## New to Git or Linux? Start here
+
+This section assumes you have never used Git or the Linux command line. You need a Linux computer (Fedora, RHEL, CentOS Stream, or Ubuntu/Debian) that supports virtual machines (KVM). A "terminal" is the window where you type commands. Copy one command at a time, press Enter, and wait for it to finish.
+
+**Step 1: Get the files onto your computer.**
+
+- **Without Git (easiest):** on this GitHub page, click the green **Code** button, then click **Download ZIP**. Then open a terminal in the folder where the ZIP was saved (usually `Downloads`) and unzip it:
+  ```bash
+  cd ~/Downloads
+  unzip ocp-virtual-metal-lab-main.zip
+  cd ocp-virtual-metal-lab-main
+  ```
+- **With Git:** clone the repository and enter it:
+  ```bash
+  git clone https://github.com/ReapeRMF/ocp-virtual-metal-lab.git
+  cd ocp-virtual-metal-lab
+  ```
+
+**Step 2: Check that your computer has what the lab needs.**
+```bash
+make check
+```
+This lists each requirement as `[ok]` or `[missing]`. If something is missing, install it with the commands in [Prerequisites](#prerequisites). If `make` itself is missing, install it first (`sudo dnf install make` or `sudo apt-get install make`).
+
+**Step 3: Create the lab definition files (nothing is started yet).**
+```bash
+make render
+```
+This writes the virtual network, the three virtual machines, the Redfish BMC settings, and the inventory files into the `generated/` folder. You can open them and look; nothing on your computer is changed outside that folder.
+
+**Step 4: Start the lab.**
+```bash
+make up
+```
+This creates the isolated network `virbr-ocp-pxe`, creates blank disks for `control-0`, `control-1`, and `control-2`, registers the three virtual machines, and starts the Redfish BMC. Check what is running with:
+```bash
+make status
+```
+
+**Step 5: Start over whenever you want a clean lab.**
+```bash
+make reset
+```
+This wipes the three virtual disks and their UEFI settings and puts every machine back to "boot from the network (PXE) first". The boot mode (UEFI or BIOS), network mode, and BMC address you used before are kept.
+
+**Step 6: Shut the lab down.**
+```bash
+make down          # stop and remove the virtual machines and the BMC
+make down PURGE=1  # also delete the disks and the lab network
+```
+
+If you only want to see what a command would do, add nothing and use the `--dry-run` option on the scripts, for example `./scripts/lab-up.sh --dry-run`. Dry-run never changes anything.
+
+> **Before you rely on it:** this is a prototype that has **not been booted on a real KVM/libvirt host yet**. See [Prototype status and known limitations](#prototype-status-and-known-limitations).
+
+## How these repos fit together
+
+| Repository | What it does |
+| --- | --- |
+| [ReapeRMF/ocp-airgap](https://github.com/ReapeRMF/ocp-airgap) | PXE discovery, hardware collector, preflight/status (`reapermf.ocp_discovery` Ansible collection), and the beginner Field Handbook (`docs/FIELD_HANDBOOK.md`) |
+| [ReapeRMF/ocp-metal-ui](https://github.com/ReapeRMF/ocp-metal-ui) | Web UI and PostgreSQL single source of truth for discovered hardware and install jobs |
+| [ReapeRMF/ocp-bastion-bootc](https://github.com/ReapeRMF/ocp-bastion-bootc) | Image Mode (`bootc`) + Podman Quadlets air-gapped bastion prototype |
+| [ReapeRMF/ocp-virtual-metal-lab](https://github.com/ReapeRMF/ocp-virtual-metal-lab) | This repo: Virtual Bare-Metal Lab-in-a-Box (QEMU/KVM + `sushy-tools` Redfish + isolated PXE bridge) |
+
+---
+
 ## Architecture
 
 ```text
@@ -154,7 +220,7 @@ make render PROFILE=ocp-full BOOT_MODE=uefi SUSHY_BIND=127.0.0.1
    - `ocp-metal-ui` Redfish BMC profiles require an `https://` base URL. sushy-emulator serves plain HTTP unless `SUSHY_EMULATOR_SSL_CERT` / `SUSHY_EMULATOR_SSL_KEY` are set, so using those profiles needs TLS on sushy (or a TLS proxy). Ironic-based installs can use the HTTP `redfish-virtualmedia+http://` address in `install-config.yaml`.
    - `generated/inventory/agent-config.yaml` and `generated/inventory/install-config.yaml` are pre-populated for the `192.0.2.0/24` lab. Replace the `CHANGE_ME_*` placeholders locally before running an install.
 3. **Redfish BMC exposure and Basic Auth:**
-   - By default sushy listens on `127.0.0.1:8000`, and `SUSHY_EMULATOR_ALLOWED_INSTANCES` limits it to the lab node UUIDs, so other libvirt domains on the host are hidden and denied.
+   - By default sushy listens on `127.0.0.1:8000`, and `SUSHY_EMULATOR_ALLOWED_INSTANCES` limits it to the lab node UUIDs, so Redfish Systems access to other libvirt domains on the host is denied. Some sushy-tools routes (virtual media, managers, chassis) do not apply this filter, so rely on the loopback bind or Basic Auth for isolation.
    - Binding `192.0.2.1` makes the BMC reachable from every lab VM. Rendering refuses a non-loopback bind without authentication unless you set `sushy.allow_unauthenticated: true` (isolated lab hosts only). `0.0.0.0` and `::` are rejected unless you pass `--allow-all-interfaces`.
    - `sushy.auth_enabled: auto` turns on Basic Auth when `sushy.auth_file` exists. Create the file as described in `sushy/htpasswd.example` (mode 0640), then re-run `make render`. The Podman runner mounts that file read-only.
 
@@ -163,7 +229,7 @@ make render PROFILE=ocp-full BOOT_MODE=uefi SUSHY_BIND=127.0.0.1
 ## Prototype status and known limitations
 
 - **Not boot-tested:** no VM has been started from these definitions on a real KVM/libvirt host yet. Lifecycle behaviour was tested with a mock `virsh`.
-- **Validation is local only:** there is no CI workflow yet because this repository has no remote. Run `make test` and `make lint` before sharing changes. Add a workflow (pytest, shellcheck, dry-runs, gitleaks, libvirt RNG validation) when a remote exists.
+- **Validation is local only:** there is no CI workflow yet. Run `make test` and `make lint` before sharing changes. Add a workflow (pytest, shellcheck, dry-runs, gitleaks, libvirt RNG validation) when a remote exists.
 - **UEFI NVRAM:** domains leave the `<nvram>` path empty so libvirt uses `/var/lib/libvirt/qemu/nvram`, which it labels correctly. A custom directory (`nvram_custom_dir: true`) must be owned by qemu and labelled (for example `restorecon -Rv`).
 - **NIC naming:** `agent-config.yaml` assumes the virtio NIC is `enp1s0`, which is typical for q35. Confirm on the first real boot.
 - **Container user:** the sushy container runs as root by default because the system libvirt socket usually requires it. Build with `--build-arg SUSHY_UID=<uid>` and run with `SUSHY_USER=<uid>:<gid>` to drop privileges where the socket allows it.

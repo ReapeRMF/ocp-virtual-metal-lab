@@ -58,6 +58,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+REUSE_BOOT_MODES=1
 lab_reuse_recorded_options
 lab_load_meta
 

@@ -57,6 +57,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Keep the boot modes of an existing lab unless --boot-mode is given (R2-S1).
+REUSE_BOOT_MODES=1
 lab_load_meta
 lab_render
 NET_XML="${RENDER_DIR}/libvirt/network-${NET_NAME}.xml"
@@ -169,7 +171,7 @@ if [[ "${NO_SUSHY}" -eq 0 ]]; then
       mkdir -p "${OUTPUT_DIR}/state"
       nohup sushy-emulator --config "${conf}" \
         >>"${OUTPUT_DIR}/state/sushy-emulator.log" 2>&1 </dev/null &
-      echo "$!" >"${pidfile}"
+      sushy_write_pid_file "$!"
       echo "    sushy-emulator started (pid $!, log ${OUTPUT_DIR}/state/sushy-emulator.log)."
       echo "    For a managed service, install ${OUTPUT_DIR}/sushy/sushy-emulator.service instead."
     fi

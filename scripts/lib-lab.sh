@@ -35,7 +35,7 @@ virsh_lab() {
 lab_load_meta() {
   local -a args=(--config "${CONFIG_FILE}" --print-options)
   [[ -n "${PROFILE:-}" ]] && args+=(--profile "${PROFILE}")
-  [[ -n "${BOOT_MODE:-}" ]] && args+=(--boot-mode "${BOOT_MODE}")
+  lab_boot_mode_args args
   [[ -n "${NETWORK_MODE:-}" ]] && args+=(--network-mode "${NETWORK_MODE}")
   [[ -n "${SUSHY_BIND:-}" ]] && args+=(--sushy-bind "${SUSHY_BIND}")
 
@@ -83,12 +83,23 @@ lab_reuse_recorded_options() {
   if [[ -z "${SUSHY_BIND:-}" ]]; then SUSHY_BIND="${rec_bind}"; fi
 }
 
+# Boot mode selection (R2-S1): an explicit BOOT_MODE wins; otherwise reuse the
+# per-node boot modes recorded by the last render, so a BIOS lab stays BIOS.
+lab_boot_mode_args() {
+  local -n _args="$1"
+  if [[ -n "${BOOT_MODE:-}" ]]; then
+    _args+=(--boot-mode "${BOOT_MODE}")
+  elif [[ "${REUSE_BOOT_MODES:-0}" -eq 1 && -f "${OUTPUT_DIR}/.lab-options.json" ]]; then
+    _args+=(--boot-modes-from "${OUTPUT_DIR}/.lab-options.json")
+  fi
+}
+
 # Render into OUTPUT_DIR, or into a temporary directory during --dry-run (S9).
 lab_render() {
   local target="${OUTPUT_DIR}"
   local -a args=(--config "${CONFIG_FILE}")
   [[ -n "${PROFILE:-}" ]] && args+=(--profile "${PROFILE}")
-  [[ -n "${BOOT_MODE:-}" ]] && args+=(--boot-mode "${BOOT_MODE}")
+  lab_boot_mode_args args
   [[ -n "${NETWORK_MODE:-}" ]] && args+=(--network-mode "${NETWORK_MODE}")
   [[ -n "${SUSHY_BIND:-}" ]] && args+=(--sushy-bind "${SUSHY_BIND}")
 
@@ -178,16 +189,57 @@ sushy_pid_file() {
   printf '%s/state/sushy-emulator.pid' "${OUTPUT_DIR}"
 }
 
+# Process start time (field 22 of /proc/<pid>/stat), used to detect PID reuse.
+proc_start_time() {
+  local pid="$1" stat rest
+  [[ -r "/proc/${pid}/stat" ]] || return 1
+  stat="$(cat "/proc/${pid}/stat")" || return 1
+  rest="${stat##*) }"
+  # After "pid (comm) ", field 3 is index 0; starttime (field 22) is index 19.
+  # shellcheck disable=SC2086
+  set -- ${rest}
+  [[ $# -ge 20 ]] || return 1
+  printf '%s' "${20}"
+}
+
+sushy_config_path() {
+  printf '%s/sushy/sushy-emulator.conf' "${OUTPUT_DIR}"
+}
+
+# Write "<pid> <starttime>" for the lab's sushy-emulator.
+sushy_write_pid_file() {
+  local pid="$1" start=""
+  start="$(proc_start_time "${pid}" || true)"
+  printf '%s %s\n' "${pid}" "${start}" >"$(sushy_pid_file)"
+}
+
+# True only if the PID file names a live process that is sushy-emulator running
+# THIS lab's rendered config (exact --config path), with the recorded start time
+# when one was stored (R2-S2). A stale PID reused by another project's
+# sushy-emulator is never treated as ours.
 sushy_pid_alive() {
-  local pidfile pid
+  local pidfile pid recorded_start="" current_start="" conf arg prev="" matched=0
+  local -a argv=()
   pidfile="$(sushy_pid_file)"
   [[ -f "${pidfile}" ]] || return 1
-  pid="$(tr -d '[:space:]' <"${pidfile}")"
+  read -r pid recorded_start <"${pidfile}" || return 1
   [[ "${pid}" =~ ^[0-9]+$ ]] || return 1
   kill -0 "${pid}" 2>/dev/null || return 1
-  # Make sure the PID was not recycled by an unrelated process.
-  if [[ -r "/proc/${pid}/cmdline" ]] && ! tr '\0' ' ' <"/proc/${pid}/cmdline" | grep -q 'sushy-emulator'; then
-    return 1
+  [[ -r "/proc/${pid}/cmdline" ]] || return 1
+
+  mapfile -d '' -t argv <"/proc/${pid}/cmdline" || true
+  conf="$(sushy_config_path)"
+  for arg in "${argv[@]}"; do
+    if [[ "${prev}" == "--config" && "${arg}" == "${conf}" ]]; then matched=1; fi
+    if [[ "${arg}" == "--config=${conf}" ]]; then matched=1; fi
+    prev="${arg}"
+  done
+  [[ "${matched}" -eq 1 ]] || return 1
+  printf '%s\n' "${argv[@]}" | grep -q 'sushy-emulator' || return 1
+
+  if [[ -n "${recorded_start}" ]]; then
+    current_start="$(proc_start_time "${pid}" || true)"
+    [[ "${current_start}" == "${recorded_start}" ]] || return 1
   fi
   SUSHY_PID="${pid}"
 }

@@ -12,6 +12,7 @@ CONFIG ?= config/nodes.yml
 # reset/status reuse the values recorded by the last render.
 NET_ARG = $(if $(filter command line,$(origin NETWORK_MODE)),--network-mode "$(NETWORK_MODE)",)
 BIND_ARG = $(if $(filter command line,$(origin SUSHY_BIND)),--sushy-bind "$(SUSHY_BIND)",)
+BOOT_ARG = $(if $(filter command line,$(origin BOOT_MODE)),--boot-mode "$(BOOT_MODE)",)
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-12s %s\n", $$1, $$2}'
@@ -31,7 +32,7 @@ up: ## Bring up isolated PXE network, virtual bare-metal nodes, and sushy-tools 
 	@PYTHON_BIN="$(PYTHON)" ./scripts/lab-up.sh \
 		--config "$(CONFIG)" \
 		--profile "$(PROFILE)" \
-		--boot-mode "$(BOOT_MODE)" \
+		$(BOOT_ARG) \
 		$(NET_ARG) $(BIND_ARG) \
 		--output-dir "$(OUTPUT_DIR)"
 
@@ -42,7 +43,7 @@ down: ## Stop and undefine lab nodes and this lab's sushy-tools (PURGE=1 also de
 reset: ## Wipe node disks + UEFI NVRAM and reset all nodes to PXE-ready state
 	@PYTHON_BIN="$(PYTHON)" ./scripts/lab-reset.sh \
 		--config "$(CONFIG)" \
-		--boot-mode "$(BOOT_MODE)" \
+		$(BOOT_ARG) \
 		$(if $(filter command line,$(origin PROFILE)),--profile "$(PROFILE)",) \
 		$(NET_ARG) $(BIND_ARG) \
 		--output-dir "$(OUTPUT_DIR)"

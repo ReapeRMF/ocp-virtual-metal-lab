@@ -93,6 +93,7 @@ def validate_and_resolve(
     sushy_bind_override: str | None = None,
     disk_dir_override: str | None = None,
     nvram_dir_override: str | None = None,
+    boot_modes_from: Path | None = None,
     allow_all_interfaces: bool = False,
     quiet: bool = False,
     output_dir: Path,
@@ -196,6 +197,13 @@ def validate_and_resolve(
     prof = profiles[chosen_profile]
 
     default_boot_mode = raw.get("default_boot_mode", "uefi")
+    recorded_boot_modes: dict[str, str] = {}
+    if boot_modes_from is not None and boot_mode_override is None:
+        try:
+            recorded = json.loads(Path(boot_modes_from).read_text(encoding="utf-8"))
+            recorded_boot_modes = dict(recorded.get("boot_modes") or {})
+        except (OSError, ValueError, AttributeError) as exc:
+            raise ValueError(f"Cannot read recorded boot modes from {boot_modes_from}: {exc}") from exc
     if boot_mode_override is not None:
         if boot_mode_override not in VALID_BOOT_MODES:
             raise ValueError(
@@ -243,7 +251,11 @@ def validate_and_resolve(
         seen_ips.add(str(ip_obj))
         node["ip"] = str(ip_obj)
 
-        node_boot_mode = boot_mode_override or str(node.get("boot_mode", default_boot_mode))
+        node_boot_mode = (
+            boot_mode_override
+            or recorded_boot_modes.get(name)
+            or str(node.get("boot_mode", default_boot_mode))
+        )
         if node_boot_mode not in VALID_BOOT_MODES:
             raise ValueError(
                 f"Invalid boot_mode {node_boot_mode!r} on node {name!r}; expected {VALID_BOOT_MODES}"
@@ -275,6 +287,7 @@ def validate_and_resolve(
         "paths": paths,
         "sushy": sushy,
         "profile": chosen_profile,
+        "boot_mode_override": boot_mode_override,
         "nodes": resolved_nodes,
         "output_dir": str(output_dir.resolve()),
     }
@@ -337,6 +350,7 @@ def render_all(context: dict[str, Any], root: Path, output_dir: Path) -> list[Pa
         "sushy_auth_enabled": context["sushy"]["auth_enabled"],
         "sushy_auth_file": context["sushy"].get("auth_file", ""),
         "boot_modes": {n["name"]: n["boot_mode"] for n in context["nodes"]},
+        "boot_mode_override": context.get("boot_mode_override"),
         "disk_dir": context["paths"]["disk_dir"],
         "nvram_dir": context["paths"]["nvram_dir"],
         "network_name": context["network"]["name"],
@@ -377,6 +391,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         choices=list(VALID_BOOT_MODES),
         default=None,
         help="Firmware boot mode override for all nodes (uefi or bios)",
+    )
+    parser.add_argument(
+        "--boot-modes-from",
+        type=Path,
+        default=None,
+        help="Reuse per-node boot modes recorded in a previous .lab-options.json "
+        "(ignored when --boot-mode is given)",
     )
     parser.add_argument(
         "--network-mode",
@@ -429,6 +450,7 @@ def _main(args: argparse.Namespace, root: Path) -> int:
         raw,
         profile=args.profile,
         boot_mode_override=args.boot_mode,
+        boot_modes_from=args.boot_modes_from,
         network_mode_override=args.network_mode,
         sushy_bind_override=args.sushy_bind,
         disk_dir_override=args.disk_dir,

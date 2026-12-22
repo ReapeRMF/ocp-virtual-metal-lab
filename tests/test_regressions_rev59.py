@@ -198,7 +198,7 @@ def mock_lab(repo_root: Path, tmp_path: Path):
             env=env, capture_output=True, text=True, check=False,
         )
 
-    return {"run": run, "state": state, "out": out, "disks": disk_dir, "nvram": nvram_dir}
+    return {"run": run, "state": state, "out": out, "disks": disk_dir, "nvram": nvram_dir, "env": env}
 
 
 def test_lab_up_twice_with_start_is_idempotent(mock_lab) -> None:
@@ -266,3 +266,139 @@ def test_lab_down_does_not_kill_unrelated_sushy(mock_lab, repo_root: Path) -> No
         decoy.wait()
     text = (repo_root / "scripts" / "lab-down.sh").read_text(encoding="utf-8")
     assert "pkill" not in text
+
+
+# --- R2-S1: reset keeps the recorded boot modes ---------------------------------
+
+def _boot_modes(out: Path) -> dict[str, str]:
+    import json
+
+    return json.loads((out / ".lab-options.json").read_text(encoding="utf-8"))["boot_modes"]
+
+
+def _is_bios_domain(path: Path) -> bool:
+    text = path.read_text(encoding="utf-8")
+    return "pflash" not in text and "<loader" not in text
+
+
+def test_bios_lab_stays_bios_across_lab_reset(mock_lab) -> None:
+    r = mock_lab["run"]("lab-up.sh", "--no-sushy", "--boot-mode", "bios")
+    assert r.returncode == 0, r.stderr
+    assert set(_boot_modes(mock_lab["out"]).values()) == {"bios"}
+    r = mock_lab["run"]("lab-reset.sh")
+    assert r.returncode == 0, r.stderr
+    assert set(_boot_modes(mock_lab["out"]).values()) == {"bios"}
+    for dom in (mock_lab["out"] / "libvirt" / "domains").glob("*.xml"):
+        assert _is_bios_domain(dom), dom
+    # An explicit override still wins.
+    r = mock_lab["run"]("lab-reset.sh", "--boot-mode", "uefi")
+    assert r.returncode == 0, r.stderr
+    assert set(_boot_modes(mock_lab["out"]).values()) == {"uefi"}
+
+
+def test_bios_lab_stays_bios_across_make_reset(mock_lab, repo_root: Path, tmp_path: Path) -> None:
+    if shutil.which("make") is None:
+        pytest.skip("make not installed")
+    env = dict(mock_lab["env"])
+    out = mock_lab["out"]
+    base = ["make", "-C", str(repo_root), f"OUTPUT_DIR={out}", f"CONFIG={env['CONFIG_FILE']}", f"PYTHON={PY}"]
+    r = subprocess.run([*base, "up", "BOOT_MODE=bios"], env=env, capture_output=True, text=True, check=False)
+    # make up starts sushy via stubs; it must succeed.
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert set(_boot_modes(out).values()) == {"bios"}, r.stdout + r.stderr
+    r = subprocess.run([*base, "reset"], env=env, capture_output=True, text=True, check=False)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert set(_boot_modes(out).values()) == {"bios"}
+    for dom in (out / "libvirt" / "domains").glob("*.xml"):
+        assert _is_bios_domain(dom), dom
+    r = subprocess.run([*base, "up"], env=env, capture_output=True, text=True, check=False)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert set(_boot_modes(out).values()) == {"bios"}
+    r = subprocess.run([*base, "status"], env=env, capture_output=True, text=True, check=False)
+    assert r.returncode == 0
+    assert "boot=bios" in r.stdout and "boot=uefi" not in r.stdout
+
+
+# --- R2-S2: PID file must match this lab's sushy config -------------------------
+
+def _start_fake_sushy(bindir: Path, config: str) -> subprocess.Popen:
+    exe = bindir / "fake-sushy" / "sushy-emulator"
+    exe.parent.mkdir(exist_ok=True)
+    if not exe.exists():
+        shutil.copy(sys.executable, exe)
+        exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+    # A binary named sushy-emulator that ignores its arguments and stays alive.
+    return subprocess.Popen([str(exe), "-c", "import time; time.sleep(60)", "--config", config])
+
+
+def _pidfile(out: Path) -> Path:
+    return out / "state" / "sushy-emulator.pid"
+
+
+def test_stale_pid_of_other_sushy_is_not_killed_by_lab_down(mock_lab, tmp_path: Path) -> None:
+    out = mock_lab["out"]
+    assert mock_lab["run"]("lab-up.sh", "--no-sushy").returncode == 0
+    decoy = _start_fake_sushy(tmp_path / "bin", "/other/project.conf")
+    try:
+        _pidfile(out).parent.mkdir(parents=True, exist_ok=True)
+        _pidfile(out).write_text(f"{decoy.pid}\n", encoding="utf-8")
+        r = mock_lab["run"]("lab-down.sh")
+        assert r.returncode == 0, r.stderr
+        assert decoy.poll() is None, "lab-down killed another project's sushy-emulator"
+    finally:
+        decoy.terminate()
+        decoy.wait()
+
+
+def test_stale_pid_of_other_sushy_does_not_skip_lab_bmc_start(mock_lab, tmp_path: Path) -> None:
+    out = mock_lab["out"]
+    bindir = tmp_path / "bin"
+    started = tmp_path / "sushy-started.log"
+    stub = bindir / "sushy-emulator"
+    stub.write_text(f"#!/usr/bin/env bash\necho \"$*\" >>'{started}'\n", encoding="utf-8")
+    decoy = _start_fake_sushy(bindir, "/other/project.conf")
+    try:
+        _pidfile(out).parent.mkdir(parents=True, exist_ok=True)
+        _pidfile(out).write_text(f"{decoy.pid}\n", encoding="utf-8")
+        r = mock_lab["run"]("lab-up.sh")
+        assert r.returncode == 0, r.stderr
+        assert "already running" not in r.stdout
+        assert started.exists(), "lab-up skipped starting the lab BMC"
+        assert decoy.poll() is None
+    finally:
+        decoy.terminate()
+        decoy.wait()
+
+
+def test_lab_pid_with_own_config_is_recognised_and_stopped(mock_lab, tmp_path: Path) -> None:
+    out = mock_lab["out"]
+    assert mock_lab["run"]("lab-up.sh", "--no-sushy").returncode == 0
+    own = _start_fake_sushy(tmp_path / "bin", str(out / "sushy" / "sushy-emulator.conf"))
+    try:
+        _pidfile(out).parent.mkdir(parents=True, exist_ok=True)
+        _pidfile(out).write_text(f"{own.pid}\n", encoding="utf-8")
+        r = mock_lab["run"]("lab-status.sh")
+        assert f"pid {own.pid}" in r.stdout, r.stdout
+        r = mock_lab["run"]("lab-down.sh")
+        assert r.returncode == 0, r.stderr
+        own.wait(timeout=5)
+    finally:
+        if own.poll() is None:
+            own.terminate()
+            own.wait()
+
+
+def test_pid_reuse_detected_by_start_time(mock_lab, tmp_path: Path) -> None:
+    out = mock_lab["out"]
+    assert mock_lab["run"]("lab-up.sh", "--no-sushy").returncode == 0
+    own = _start_fake_sushy(tmp_path / "bin", str(out / "sushy" / "sushy-emulator.conf"))
+    try:
+        _pidfile(out).parent.mkdir(parents=True, exist_ok=True)
+        # Same config path, but a start time that does not match: PID was reused.
+        _pidfile(out).write_text(f"{own.pid} 1\n", encoding="utf-8")
+        r = mock_lab["run"]("lab-down.sh")
+        assert r.returncode == 0, r.stderr
+        assert own.poll() is None
+    finally:
+        own.terminate()
+        own.wait()
