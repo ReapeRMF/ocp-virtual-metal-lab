@@ -1,0 +1,46 @@
+{
+  "schema_version": "1.0",
+  "lab_name": "ocp-virtual-metal-lab",
+  "cluster": {
+    "name": {{ cluster.name | tojson }},
+    "base_domain": {{ cluster.base_domain | tojson }},
+    "api_vip": {{ cluster.api_vip | tojson }},
+    "ingress_vip": {{ cluster.ingress_vip | tojson }},
+    "bastion_ip": {{ cluster.bastion_ip | tojson }},
+    "machine_network": {{ network.cidr | tojson }}
+  },
+  "network": {
+    "name": {{ network.name | tojson }},
+    "bridge": {{ network.bridge | tojson }},
+    "mode": {{ network.mode | tojson }},
+    "gateway": {{ network.gateway | tojson }},
+    "libvirt_dhcp_enabled": false
+  },
+  "sushy": {
+    "listen_ip": {{ sushy.listen_ip | tojson }},
+    "listen_port": {{ sushy.listen_port }},
+    "redfish_root_url": {{ ("http://" ~ sushy.listen_ip ~ ":" ~ sushy.listen_port ~ "/redfish/v1") | tojson }},
+    "auth_enabled": {{ "true" if sushy.auth_enabled else "false" }}
+  },
+  "nodes": [
+{% for node in nodes %}
+    {
+      "name": {{ node.name | tojson }},
+      "role": {{ node.role | tojson }},
+      "node_uuid": {{ node.uuid | tojson }},
+      "serial_number": {{ node.serial | tojson }},
+      "boot_mode": {{ node.boot_mode | tojson }},
+      "mac_address": {{ node.mac | tojson }},
+      "ip_address": {{ node.ip | tojson }},
+      "root_device_hint": {{ node.root_device | tojson }},
+      "bmc_address": {{ ("redfish-virtualmedia+http://" ~ sushy.listen_ip ~ ":" ~ sushy.listen_port ~ "/redfish/v1/Systems/" ~ node.uuid) | tojson }},
+      "redfish_system_url": {{ ("http://" ~ sushy.listen_ip ~ ":" ~ sushy.listen_port ~ "/redfish/v1/Systems/" ~ node.uuid) | tojson }},
+      "hardware": {
+        "vcpu": {{ node.vcpu }},
+        "memory_mib": {{ node.memory_mib }},
+        "disk_gib": {{ node.disk_gib }}
+      }
+    }{{ "," if not loop.last else "" }}
+{% endfor %}
+  ]
+}

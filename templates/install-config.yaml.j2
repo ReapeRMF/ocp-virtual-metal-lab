@@ -1,0 +1,44 @@
+# Rendered by scripts/render-lab.py for OpenShift bare-metal install (IPI / Agent).
+# Replace placeholder credentials, pullSecret, and sshKey locally before installing.
+apiVersion: v1
+baseDomain: {{ cluster.base_domain }}
+metadata:
+  name: {{ cluster.name }}
+compute:
+  - name: worker
+    replicas: {{ nodes | selectattr('role', 'equalto', 'worker') | list | length }}
+controlPlane:
+  name: master
+  replicas: {{ nodes | selectattr('role', 'equalto', 'master') | list | length }}
+networking:
+  clusterNetwork:
+    - cidr: 10.128.0.0/14
+      hostPrefix: 23
+  machineNetwork:
+    - cidr: {{ network.cidr }}
+  networkType: OVNKubernetes
+  serviceNetwork:
+    - 172.30.0.0/16
+platform:
+  baremetal:
+    apiVIPs:
+      - {{ cluster.api_vip }}
+    ingressVIPs:
+      - {{ cluster.ingress_vip }}
+    provisioningNetwork: Disabled
+    hosts:
+{% for node in nodes %}
+      - name: {{ node.name }}
+        role: {{ node.role }}
+        bootMACAddress: {{ node.mac }}
+        bootMode: {{ 'UEFI' if node.boot_mode == 'uefi' else 'legacy' }}
+        rootDeviceHints:
+          deviceName: {{ node.root_device }}
+        bmc:
+          address: redfish-virtualmedia+http://{{ sushy.listen_ip }}:{{ sushy.listen_port }}/redfish/v1/Systems/{{ node.uuid }}
+          username: {{ sushy.redfish_username_placeholder }}
+          password: {{ sushy.redfish_password_placeholder }}
+          disableCertificateVerification: true
+{% endfor %}
+pullSecret: '{{ cluster.pull_secret_placeholder }}'
+sshKey: '{{ cluster.ssh_key_placeholder }}'

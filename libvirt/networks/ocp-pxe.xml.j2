@@ -1,0 +1,13 @@
+<!-- Rendered by scripts/render-lab.py. Do not edit generated output directly. -->
+<!-- No libvirt built-in DHCP server: bastion dnsmasq / ocp-airgap owns DHCP, PXE, and TFTP. -->
+<network>
+  <name>{{ network.name }}</name>
+  <uuid>{{ network.uuid }}</uuid>
+{% if network.mode == 'nat' %}
+  <forward mode='nat'/>
+{% endif %}
+  <bridge name='{{ network.bridge }}' stp='on' delay='0'/>
+  <mac address='{{ network.bridge_mac }}'/>
+  <domain name='{{ cluster.base_domain }}' localOnly='yes'/>
+  <ip address='{{ network.gateway }}' netmask='{{ network.netmask }}'/>
+</network>

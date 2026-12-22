@@ -1,0 +1,89 @@
+# Virtual Bare-Metal Lab-in-a-Box configuration
+# All addresses use RFC 5737 TEST-NET-1 (192.0.2.0/24), locally administered
+# QEMU MACs (52:54:00:aa:bb:xx), and example.internal placeholder domains.
+# Never commit real production IPs, MACs, or credentials here.
+
+cluster:
+  name: ocp-lab
+  base_domain: example.internal
+  api_vip: 192.0.2.10
+  ingress_vip: 192.0.2.11
+  bastion_ip: 192.0.2.1
+  dns_server: 192.0.2.1
+  # Placeholder only — replace locally when running an actual OpenShift install
+  pull_secret_placeholder: '{"auths":{"registry.example.internal:8443":{"auth":"CHANGE_ME_BASE64_AUTH"}}}'
+  ssh_key_placeholder: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExamplePlaceholderKeyDoNotUseInProduction lab@example.internal'
+
+network:
+  name: ocp-pxe
+  uuid: "00000000-0000-4000-8000-192002000001"
+  bridge: virbr-ocp-pxe
+  bridge_mac: "52:54:00:aa:bb:fe"
+  cidr: "192.0.2.0/24"
+  gateway: "192.0.2.1"
+  netmask: "255.255.255.0"
+  # isolated: no <forward> element (pure air-gapped L2/L3 bridge, default)
+  # nat: adds <forward mode="nat"/> for host-masqueraded outbound access
+  mode: isolated
+
+# Default host paths for disk images, UEFI NVRAM copies, and OVMF firmware.
+# Override for Debian/Ubuntu (OVMF_CODE_4M.fd / OVMF_VARS_4M.fd) if needed.
+paths:
+  disk_dir: /var/lib/libvirt/images/ocp-virtual-metal-lab
+  nvram_dir: /var/lib/libvirt/qemu/nvram/ocp-virtual-metal-lab
+  ovmf_code: /usr/share/edk2/ovmf/OVMF_CODE.fd
+  ovmf_vars: /usr/share/edk2/ovmf/OVMF_VARS.fd
+
+sushy:
+  listen_ip: "192.0.2.1"
+  listen_port: 8000
+  libvirt_uri: "qemu:///system"
+  auth_enabled: false
+  auth_file: "/etc/sushy-emulator/htpasswd"
+  # Placeholders for install-config.yaml / Redfish client snippets
+  redfish_username_placeholder: "CHANGE_ME_REDFISH_USER"
+  redfish_password_placeholder: "CHANGE_ME_REDFISH_PASSWORD"
+  ignore_boot_device: false
+  vmedia_verify_ssl: false
+
+# Sizing profiles:
+#   lightweight: fast PXE / IPA discovery / Redfish testing on a laptop
+#   ocp-full:    full OpenShift 4 bare-metal control-plane sizing
+default_profile: lightweight
+profiles:
+  lightweight:
+    vcpu: 2
+    memory_mib: 4096
+    disk_gib: 40
+  ocp-full:
+    vcpu: 4
+    memory_mib: 16384
+    disk_gib: 120
+
+# Default firmware boot mode for all nodes: "uefi" (OVMF) or "bios" (SeaBIOS).
+# Can be overridden per node or via --boot-mode CLI flag.
+default_boot_mode: uefi
+
+# 3-node bare-metal cluster (add worker nodes here using 192.0.2.31+ and 52:54:00:aa:bb:11+)
+nodes:
+  - name: control-0
+    role: master
+    uuid: "11111111-1111-4111-8111-000000000001"
+    serial: "VM-CTRL-00"
+    mac: "52:54:00:aa:bb:01"
+    ip: "192.0.2.21"
+    root_device: "/dev/vda"
+  - name: control-1
+    role: master
+    uuid: "11111111-1111-4111-8111-000000000002"
+    serial: "VM-CTRL-01"
+    mac: "52:54:00:aa:bb:02"
+    ip: "192.0.2.22"
+    root_device: "/dev/vda"
+  - name: control-2
+    role: master
+    uuid: "11111111-1111-4111-8111-000000000003"
+    serial: "VM-CTRL-02"
+    mac: "52:54:00:aa:bb:03"
+    ip: "192.0.2.23"
+    root_device: "/dev/vda"

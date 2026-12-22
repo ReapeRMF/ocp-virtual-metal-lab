@@ -1,0 +1,20 @@
+# Container image for sushy-tools Redfish Virtual BMC emulator.
+# Runs sushy-emulator talking to the host libvirtd UNIX socket.
+#
+# Build:
+#   podman build -t localhost/ocp-virtual-metal-lab-sushy:latest -f sushy/Containerfile.sushy sushy/
+#
+# Run via sushy/run-sushy-podman.sh (mounts generated/sushy/sushy-emulator.conf
+# and /var/run/libvirt/libvirt-sock).
+FROM registry.access.redhat.com/ubi9/python-311:latest
+
+USER 0
+
+RUN dnf -y install --setopt=install_weak_deps=False         gcc         libvirt-devel         pkgconf-pkg-config         python3-devel     && dnf clean all
+
+RUN pip install --no-cache-dir         "sushy-tools>=1.3.0,<2.0.0"         "libvirt-python>=9.0.0"
+
+EXPOSE 8000
+
+ENTRYPOINT ["sushy-emulator"]
+CMD ["--config", "/etc/sushy-emulator/sushy-emulator.conf"]

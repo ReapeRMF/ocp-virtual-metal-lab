@@ -1,0 +1,38 @@
+# Rendered by scripts/render-lab.py for OpenShift Agent-based Installer.
+# All addresses use RFC 5737 (192.0.2.0/24) and example.internal placeholders.
+apiVersion: v1beta1
+kind: AgentConfig
+metadata:
+  name: {{ cluster.name }}
+rendezvousIP: {{ nodes[0].ip }}
+hosts:
+{% for node in nodes %}
+  - hostname: {{ node.name }}.{{ cluster.name }}.{{ cluster.base_domain }}
+    role: {{ node.role }}
+    rootDeviceHints:
+      deviceName: {{ node.root_device }}
+    interfaces:
+      - name: enp1s0
+        macAddress: {{ node.mac }}
+    networkConfig:
+      interfaces:
+        - name: enp1s0
+          type: ethernet
+          state: up
+          mac-address: {{ node.mac }}
+          ipv4:
+            enabled: true
+            address:
+              - ip: {{ node.ip }}
+                prefix-length: 24
+            dhcp: false
+      dns-resolver:
+        config:
+          server:
+            - {{ cluster.dns_server }}
+      routes:
+        config:
+          - destination: 0.0.0.0/0
+            next-hop-address: {{ network.gateway }}
+            next-hop-interface: enp1s0
+{% endfor %}

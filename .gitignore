@@ -1,0 +1,20 @@
+# Rendered lab artifacts and local runtime state
+generated/
+state/
+disks/
+nvram/
+*.qcow2
+*_VARS.fd
+
+# Local secrets / auth files (never commit)
+sushy/htpasswd
+*.htpasswd
+*.key
+*.pem
+
+# Python / pytest
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
