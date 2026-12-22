@@ -17,6 +17,9 @@ All addresses use **RFC 5737** (`192.0.2.0/24`), locally administered QEMU MACs 
 
 This section assumes you have never used Git or the Linux command line. You need a Linux computer (Fedora, RHEL, CentOS Stream, or Ubuntu/Debian) that supports virtual machines (KVM). A "terminal" is the window where you type commands. Copy one command at a time, press Enter, and wait for it to finish.
 
+**BMCs are optional. Both paths work.** The pipeline boots nodes through working iLO/iDRAC Redfish BMCs, or through the `sushy-tools` virtual Redfish BMC in this lab.
+Without BMCs, leave the BMC fields blank and boot the nodes through PXE/iPXE or a USB ISO (`agent.x86_64.iso`); see the [Field Handbook](https://github.com/ReapeRMF/ocp-airgap/blob/main/docs/FIELD_HANDBOOK.md#no-working-ilo--idrac-manual--pxe-only-path).
+
 **Step 1: Get the files onto your computer.**
 
 - **Without Git (easiest):** on this GitHub page, click the green **Code** button, then click **Download ZIP**. Then open a terminal in the folder where the ZIP was saved (usually `Downloads`) and unzip it:
