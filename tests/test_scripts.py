@@ -20,7 +20,7 @@ def _all_shell_scripts(repo_root: Path) -> list[Path]:
 
 def test_bash_syntax_all_scripts(repo_root: Path) -> None:
     scripts = _all_shell_scripts(repo_root)
-    assert len(scripts) == 6
+    assert len(scripts) == 7
     for script in scripts:
         res = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True, check=False)
         assert res.returncode == 0, f"bash -n failed for {script}: {res.stderr}"
@@ -31,7 +31,7 @@ def test_shellcheck_all_scripts(repo_root: Path) -> None:
         pytest.skip("shellcheck not installed")
     scripts = _all_shell_scripts(repo_root)
     res = subprocess.run(
-        ["shellcheck", *[str(s) for s in scripts]],
+        ["shellcheck", "-x", *[str(s) for s in scripts]],
         capture_output=True,
         text=True,
         check=False,
@@ -61,5 +61,6 @@ def test_dry_run_smoke_all_scripts(repo_root: Path, tmp_path: Path) -> None:
             f"Dry-run failed for {cmd}:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
         )
 
-    assert (out_up / "libvirt" / "network-ocp-pxe.xml").is_file()
-    assert (out_reset / "libvirt" / "domains" / "control-0.xml").is_file()
+    # S9: --dry-run is read-only and must not create the output directories.
+    assert not out_up.exists()
+    assert not out_reset.exists()

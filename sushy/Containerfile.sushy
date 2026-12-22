@@ -1,18 +1,39 @@
-# Container image for sushy-tools Redfish Virtual BMC emulator.
+# Container image for the sushy-tools Redfish Virtual BMC emulator.
 # Runs sushy-emulator talking to the host libvirtd UNIX socket.
 #
-# Build:
+# Reproducibility: the base image is pinned by digest and the Python packages
+# are pinned to exact versions. Refresh the pins deliberately and re-test.
+#
+# Build (needs network access to the registry and PyPI, or a local mirror):
 #   podman build -t localhost/ocp-virtual-metal-lab-sushy:latest -f sushy/Containerfile.sushy sushy/
 #
-# Run via sushy/run-sushy-podman.sh (mounts generated/sushy/sushy-emulator.conf
-# and /var/run/libvirt/libvirt-sock).
-FROM registry.access.redhat.com/ubi9/python-311:latest
+# Air-gapped transfer: build on a connected host, then move the image:
+#   podman save -o ocp-virtual-metal-lab-sushy.tar localhost/ocp-virtual-metal-lab-sushy:latest
+#   podman load -i ocp-virtual-metal-lab-sushy.tar      # on the air-gapped host
+#
+# Run via sushy/run-sushy-podman.sh (uses --pull=never, so the image must exist locally).
+FROM registry.access.redhat.com/ubi9/python-311@sha256:a0bdb55576fc5b8d6704279307817828ef027e1065533ceba133fe9516003a6c
 
 USER 0
 
-RUN dnf -y install --setopt=install_weak_deps=False         gcc         libvirt-devel         pkgconf-pkg-config         python3-devel     && dnf clean all
+RUN dnf -y install --setopt=install_weak_deps=False \
+        gcc \
+        libvirt-devel \
+        pkgconf-pkg-config \
+        python3-devel \
+    && pip install --no-cache-dir \
+        "sushy-tools==2.2.0" \
+        "libvirt-python==12.10.0" \
+    && dnf -y remove gcc libvirt-devel pkgconf-pkg-config python3-devel \
+    && dnf clean all \
+    && rm -rf /var/cache/dnf
 
-RUN pip install --no-cache-dir         "sushy-tools>=1.3.0,<2.0.0"         "libvirt-python>=9.0.0"
+# qemu:///system's socket is root:root (or root:libvirt) on most hosts, so the
+# container runs as root by default. To run unprivileged, build with
+#   --build-arg SUSHY_UID=<uid>
+# and start it with --user <uid>:<libvirt-gid> (see run-sushy-podman.sh SUSHY_USER).
+ARG SUSHY_UID=0
+USER ${SUSHY_UID}
 
 EXPOSE 8000
 

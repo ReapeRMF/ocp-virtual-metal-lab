@@ -70,16 +70,29 @@ else
   echo "[warn]    /dev/kvm not present (nested virt or non-KVM host)"
 fi
 
+# OVMF pairs: (code, vars). Report which pair is installed and whether it
+# matches config/nodes.yml, so UEFI domains do not fail later at virsh define.
 ovmf_found=0
-for ovmf_path in   /usr/share/edk2/ovmf/OVMF_CODE.fd   /usr/share/OVMF/OVMF_CODE.fd   /usr/share/OVMF/OVMF_CODE_4M.fd; do
-  if [[ -f "${ovmf_path}" ]]; then
-    echo "[ok]      OVMF UEFI firmware (${ovmf_path})"
+for pair in \
+  "/usr/share/edk2/ovmf/OVMF_CODE.fd|/usr/share/edk2/ovmf/OVMF_VARS.fd" \
+  "/usr/share/OVMF/OVMF_CODE_4M.fd|/usr/share/OVMF/OVMF_VARS_4M.fd" \
+  "/usr/share/OVMF/OVMF_CODE.fd|/usr/share/OVMF/OVMF_VARS.fd" \
+  "/usr/share/edk2/x64/OVMF_CODE.4m.fd|/usr/share/edk2/x64/OVMF_VARS.4m.fd"; do
+  ovmf_code="${pair%%|*}"
+  ovmf_vars="${pair##*|}"
+  if [[ -f "${ovmf_code}" && -f "${ovmf_vars}" ]]; then
+    echo "[ok]      OVMF UEFI firmware (${ovmf_code}, ${ovmf_vars})"
+    echo "          config/nodes.yml paths (ovmf_auto: true selects this automatically):"
+    echo "            ovmf_code: ${ovmf_code}"
+    echo "            ovmf_vars: ${ovmf_vars}"
     ovmf_found=1
     break
+  elif [[ -f "${ovmf_code}" ]]; then
+    echo "[warn]    ${ovmf_code} exists but its VARS template ${ovmf_vars} is missing"
   fi
 done
 if [[ "${ovmf_found}" -eq 0 ]]; then
-  echo "[missing] OVMF UEFI firmware (install edk2-ovmf / ovmf)"
+  echo "[missing] OVMF UEFI firmware (install edk2-ovmf / ovmf); only needed for boot_mode: uefi"
   missing=$((missing + 1))
 fi
 

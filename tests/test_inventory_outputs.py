@@ -37,7 +37,8 @@ def test_inventory_json_and_openshift_yamls_match_domains(
     inv = json.loads(
         (out_dir / "inventory" / "ocp-metal-ui-inventory.json").read_text(encoding="utf-8")
     )
-    assert inv["schema_version"] == "1.0"
+    assert inv["lab_inventory_version"] == "1.0"
+    assert "schema_version" not in inv
     assert inv["network"]["libvirt_dhcp_enabled"] is False
     assert inv["cluster"]["machine_network"] == "192.0.2.0/24"
     assert len(inv["nodes"]) == 3

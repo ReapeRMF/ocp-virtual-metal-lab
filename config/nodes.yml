@@ -30,16 +30,38 @@ network:
 # Override for Debian/Ubuntu (OVMF_CODE_4M.fd / OVMF_VARS_4M.fd) if needed.
 paths:
   disk_dir: /var/lib/libvirt/images/ocp-virtual-metal-lab
-  nvram_dir: /var/lib/libvirt/qemu/nvram/ocp-virtual-metal-lab
+  # UEFI NVRAM lives in libvirt's default directory (/var/lib/libvirt/qemu/nvram),
+  # which libvirt creates with the right owner and SELinux label. The domain XML
+  # leaves the <nvram> path empty so libvirt picks <domain>_VARS.fd there.
+  # Set nvram_custom_dir: true to store NVRAM in nvram_dir instead (then make sure
+  # that directory is owned by qemu and labelled, e.g. restorecon -Rv).
+  nvram_dir: /var/lib/libvirt/qemu/nvram
+  nvram_custom_dir: false
+  # OVMF firmware. Defaults are the RHEL 9 / Fedora paths. With ovmf_auto: true,
+  # render-lab.py keeps these if they exist, otherwise picks the first installed
+  # pair (Debian/Ubuntu: /usr/share/OVMF/OVMF_CODE_4M.fd + OVMF_VARS_4M.fd).
   ovmf_code: /usr/share/edk2/ovmf/OVMF_CODE.fd
   ovmf_vars: /usr/share/edk2/ovmf/OVMF_VARS.fd
+  ovmf_auto: true
 
 sushy:
-  listen_ip: "192.0.2.1"
+  # Loopback by default: the Redfish client (bastion tooling on this host) reaches
+  # it locally. Binding the lab bridge address 192.0.2.1 makes the BMC reachable
+  # from every lab VM, so that requires HTTP Basic Auth (or allow_unauthenticated).
+  listen_ip: "127.0.0.1"
   listen_port: 8000
   libvirt_uri: "qemu:///system"
-  auth_enabled: false
+  # auto: enable Basic Auth when auth_file exists; true/false force it.
+  auth_enabled: auto
   auth_file: "/etc/sushy-emulator/htpasswd"
+  # Only for a fully isolated lab host: allow an unauthenticated non-loopback bind.
+  allow_unauthenticated: false
+  # Limit Redfish access to the lab node UUIDs (SUSHY_EMULATOR_ALLOWED_INSTANCES).
+  restrict_to_lab_nodes: true
+  # systemd unit settings
+  executable: /usr/local/bin/sushy-emulator
+  service_user: ""
+  service_group: libvirt
   # Placeholders for install-config.yaml / Redfish client snippets
   redfish_username_placeholder: "CHANGE_ME_REDFISH_USER"
   redfish_password_placeholder: "CHANGE_ME_REDFISH_PASSWORD"

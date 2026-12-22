@@ -80,7 +80,9 @@ def test_domains_render_valid_xml_for_uefi_and_bios(run_render, boot_mode: str) 
             assert loader is not None
             assert loader.attrib.get("type") == "pflash"
             assert nvram is not None
-            assert f"{node_name}_VARS.fd" in (nvram.text or "")
+            # Default: no explicit path, so libvirt uses its own labelled NVRAM dir.
+            assert nvram.attrib.get("template")
+            assert not (nvram.text or "").strip()
         else:
             assert loader is None
             assert nvram is None

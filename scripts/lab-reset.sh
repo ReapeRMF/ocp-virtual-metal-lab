@@ -3,93 +3,94 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+# shellcheck source=scripts/lib-lab.sh
+# shellcheck disable=SC2034  # option variables are read by lib-lab.sh
+source "${SCRIPT_DIR}/lib-lab.sh"
 
 PYTHON_BIN="${PYTHON_BIN:-python3}"
-CONFIG_FILE="${REPO_ROOT}/config/nodes.yml"
+CONFIG_FILE="${CONFIG_FILE:-${REPO_ROOT}/config/nodes.yml}"
 OUTPUT_DIR="${REPO_ROOT}/generated"
 LIBVIRT_URI="${LIBVIRT_URI:-qemu:///system}"
-BOOT_MODE=""
 PROFILE=""
+BOOT_MODE=""
+NETWORK_MODE=""
+SUSHY_BIND=""
 START_VMS=0
 DRY_RUN=0
 
 usage() {
   cat <<'EOF'
-Usage: lab-reset.sh [--dry-run] [--boot-mode uefi|bios] [--profile lightweight|ocp-full] [--start]
+Usage: lab-reset.sh [options]
 
-Wipes all virtual node qcow2 disks and UEFI NVRAM files, re-renders domain XML
-in PXE-first boot order, and re-defines the domains so they are ready for a
-fresh PXE discovery or OpenShift install run.
+Wipes all virtual node qcow2 disks and UEFI NVRAM files (including sushy-tools
+<name>_VARS.secboot.fd / .nosecboot.fd copies), re-renders domain XML in
+PXE-first boot order, and re-defines the domains so they are ready for a fresh
+PXE discovery or OpenShift install run.
+
+Unless overridden, the profile, network mode, and sushy bind address recorded by
+the last render (generated/.lab-options.json) are reused.
+
+Options:
+  --dry-run            Print commands without modifying libvirt, disks, or generated/
+  --config FILE        Lab configuration (default: config/nodes.yml; env CONFIG_FILE)
+  --profile PROFILE    Sizing profile: lightweight | ocp-full
+  --boot-mode MODE     Firmware mode: uefi | bios
+  --network-mode MODE  Network mode: isolated | nat
+  --sushy-bind IP      sushy-emulator listen IP
+  --output-dir DIR     Output directory for rendered artifacts
+  --start              Power on nodes after reset
+  -h, --help           Show this help
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) DRY_RUN=1; shift ;;
-    --boot-mode) BOOT_MODE="$2"; shift 2 ;;
-    --profile) PROFILE="$2"; shift 2 ;;
-    --output-dir) OUTPUT_DIR="$2"; shift 2 ;;
+    --config) require_value "$1" "$#"; CONFIG_FILE="$2"; shift 2 ;;
+    --profile) require_value "$1" "$#"; PROFILE="$2"; shift 2 ;;
+    --boot-mode) require_value "$1" "$#"; BOOT_MODE="$2"; shift 2 ;;
+    --network-mode) require_value "$1" "$#"; NETWORK_MODE="$2"; shift 2 ;;
+    --sushy-bind) require_value "$1" "$#"; SUSHY_BIND="$2"; shift 2 ;;
+    --output-dir) require_value "$1" "$#"; OUTPUT_DIR="$2"; shift 2 ;;
     --start) START_VMS=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
 
-run_cmd() {
-  if [[ "${DRY_RUN}" -eq 1 ]]; then
-    printf '[dry-run]'
-    printf ' %q' "$@"
-    printf '
-'
-  else
-    "$@"
-  fi
-}
+lab_reuse_recorded_options
+lab_load_meta
 
-render_args=(
-  "${REPO_ROOT}/scripts/render-lab.py"
-  --config "${CONFIG_FILE}"
-  --output-dir "${OUTPUT_DIR}"
-)
-[[ -n "${PROFILE}" ]] && render_args+=(--profile "${PROFILE}")
-[[ -n "${BOOT_MODE}" ]] && render_args+=(--boot-mode "${BOOT_MODE}")
+echo "==> Re-rendering domain definitions in PXE-ready state (profile=${LAB_PROFILE}, network=${LAB_NET_MODE}, sushy=${SUSHY_IP})"
+lab_render
 
-echo "==> Re-rendering domain definitions in PXE-ready state"
-"${PYTHON_BIN}" "${render_args[@]}"
+have_virsh=0
+command -v virsh >/dev/null 2>&1 && have_virsh=1
 
-mapfile -t lab_meta < <("${PYTHON_BIN}" - "${OUTPUT_DIR}/inventory/ocp-metal-ui-inventory.json" "${CONFIG_FILE}" <<'PY'
-import json, sys, yaml
-inv = json.load(open(sys.argv[1], encoding="utf-8"))
-cfg = yaml.safe_load(open(sys.argv[2], encoding="utf-8"))
-print(cfg["paths"]["disk_dir"])
-print(cfg["paths"]["nvram_dir"])
-for node in inv["nodes"]:
-    print(f"{node['name']}:{node['hardware']['disk_gib']}")
-PY
-)
-
-DISK_DIR="${lab_meta[0]}"
-NVRAM_DIR="${lab_meta[1]}"
-
-for entry in "${lab_meta[@]:2}"; do
-  IFS=':' read -r node_name disk_gib <<< "${entry}"
+for entry in "${LAB_NODES[@]}"; do
+  IFS='|' read -r node_name node_uuid boot_mode disk_gib <<<"${entry}"
   disk_path="${DISK_DIR}/${node_name}.qcow2"
-  nvram_path="${NVRAM_DIR}/${node_name}_VARS.fd"
-  domain_xml="${OUTPUT_DIR}/libvirt/domains/${node_name}.xml"
+  domain_xml="${RENDER_DIR}/libvirt/domains/${node_name}.xml"
 
   echo "==> Resetting node '${node_name}' (wipe disk + NVRAM + PXE-first define)"
   if [[ "${DRY_RUN}" -eq 1 ]]; then
+    echo "[dry-run] refuse if domain '${node_name}' exists with a UUID other than ${node_uuid}"
     run_cmd virsh --connect "${LIBVIRT_URI}" destroy "${node_name}"
     run_cmd virsh --connect "${LIBVIRT_URI}" undefine --nvram "${node_name}"
+    run_cmd rm -f "${disk_path}"
+    print_remove_nvram "${node_name}"
   else
-    if virsh --connect "${LIBVIRT_URI}" dominfo "${node_name}" >/dev/null 2>&1; then
-      virsh --connect "${LIBVIRT_URI}" destroy "${node_name}" 2>/dev/null || true
-      virsh --connect "${LIBVIRT_URI}" undefine --nvram "${node_name}" 2>/dev/null         || virsh --connect "${LIBVIRT_URI}" undefine "${node_name}"
+    if [[ "${have_virsh}" -ne 1 ]]; then
+      echo "ERROR: virsh not found in PATH" >&2
+      exit 1
     fi
+    assert_domain_owned "${node_name}" "${node_uuid}"
+    undefine_domain "${node_name}" "${boot_mode}"
+    rm -f "${disk_path}"
+    remove_nvram "${node_name}"
   fi
 
-  run_cmd rm -f "${disk_path}" "${nvram_path}"
-  run_cmd mkdir -p "${DISK_DIR}" "${NVRAM_DIR}"
+  run_cmd mkdir -p "${DISK_DIR}"
   run_cmd qemu-img create -f qcow2 "${disk_path}" "${disk_gib}G"
   run_cmd virsh --connect "${LIBVIRT_URI}" define "${domain_xml}"
 
@@ -98,4 +99,8 @@ for entry in "${lab_meta[@]:2}"; do
   fi
 done
 
-echo "==> All nodes reset to clean PXE-ready state."
+if [[ "${DRY_RUN}" -eq 1 ]]; then
+  echo "==> Dry run complete (no changes made)."
+else
+  echo "==> All nodes reset to clean PXE-ready state."
+fi

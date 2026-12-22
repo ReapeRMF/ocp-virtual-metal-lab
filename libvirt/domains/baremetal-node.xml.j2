@@ -2,6 +2,7 @@
 <domain type='kvm'>
   <name>{{ node.name }}</name>
   <uuid>{{ node.uuid }}</uuid>
+  <title>ocp-virtual-metal-lab node {{ node.name }}</title>
   <memory unit='MiB'>{{ node.memory_mib }}</memory>
   <currentMemory unit='MiB'>{{ node.memory_mib }}</currentMemory>
   <vcpu placement='static'>{{ node.vcpu }}</vcpu>
@@ -18,11 +19,16 @@
     <type arch='x86_64' machine='q35'>hvm</type>
 {% if node.boot_mode == 'uefi' %}
     <loader readonly='yes' type='pflash'>{{ paths.ovmf_code }}</loader>
+{% if paths.nvram_custom_dir %}
     <nvram template='{{ paths.ovmf_vars }}'>{{ paths.nvram_dir }}/{{ node.name }}_VARS.fd</nvram>
+{% else %}
+    <!-- No path: libvirt stores NVRAM in its default, correctly labelled directory. -->
+    <nvram template='{{ paths.ovmf_vars }}'/>
+{% endif %}
 {% endif %}
     <boot dev='network'/>
     <boot dev='hd'/>
-    <bootmenu enable='yes' timeout='3000'/>
+    <bootmenu enable='no'/>
     <smbios mode='sysinfo'/>
   </os>
   <features>

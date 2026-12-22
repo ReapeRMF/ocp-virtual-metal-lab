@@ -1,7 +1,8 @@
 # Rendered by scripts/render-lab.py
-# Install as a systemd service (system or user unit) to run sushy-emulator.
-# For system unit: /etc/systemd/system/sushy-emulator.service
-# For user unit:   ~/.config/systemd/user/sushy-emulator.service
+# Install as a systemd service to run sushy-emulator for this lab.
+#   system unit: /etc/systemd/system/ocp-virtual-metal-lab-sushy.service
+#   user unit:   ~/.config/systemd/user/ocp-virtual-metal-lab-sushy.service
+# The executable path comes from sushy.executable in config/nodes.yml.
 [Unit]
 Description=sushy-tools Redfish Virtual BMC Emulator (ocp-virtual-metal-lab)
 After=network-online.target libvirtd.service
@@ -9,12 +10,19 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# Default uses a local Python venv; swap ExecStart to sushy/run-sushy-podman.sh for Podman.
-ExecStart=/usr/local/bin/sushy-emulator --config {{ output_dir }}/sushy/sushy-emulator.conf
+ExecStart={{ sushy.executable }} --config {{ output_dir }}/sushy/sushy-emulator.conf
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
 PrivateTmp=true
+{% if sushy.service_user %}
+# Run as a dedicated user that is a member of the libvirt group.
+User={{ sushy.service_user }}
+Group={{ sushy.service_group }}
+{% else %}
+# Runs as root because qemu:///system needs the system libvirt socket.
+# To drop privileges, set sushy.service_user to a user in the libvirt group.
+{% endif %}
 
 [Install]
 WantedBy=multi-user.target

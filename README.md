@@ -7,6 +7,8 @@ Designed to integrate cleanly with:
 - **`ocp-metal-ui`** (Redfish BMC inventory, hardware inspection intake, and install generation)
 - **OpenShift Bare-Metal IPI & Agent-based Installer** (`install-config.yaml`, `agent-config.yaml`)
 
+> **Prototype status:** this is a prototype that has **not been booted on a real KVM/libvirt host yet**. Rendering, XML structure, dry-runs, and lifecycle logic (against a mock `virsh`) are covered by the local test suite, but domain start, PXE boot, UEFI NVRAM handling, and Redfish power/boot control still need a first run on a KVM host. See [Prototype status and known limitations](#prototype-status-and-known-limitations).
+
 All addresses use **RFC 5737** (`192.0.2.0/24`), locally administered QEMU MACs (`52:54:00:aa:bb:01..03`), and `example.internal` placeholder names.
 
 ---
@@ -17,7 +19,7 @@ All addresses use **RFC 5737** (`192.0.2.0/24`), locally administered QEMU MACs 
 Host / Bastion (192.0.2.1 on virbr-ocp-pxe)
 ├── ocp-airgap bastion services (dnsmasq DHCP/TFTP/iPXE, HTTP IPA, hw_collector :5000)
 ├── ocp-metal-ui (HTTPS UI + PostgreSQL ocp-metal-ui-db 127.0.0.1:5433)
-└── sushy-emulator (Redfish Virtual BMC on 192.0.2.1:8000 -> qemu:///system)
+└── sushy-emulator (Redfish Virtual BMC on 127.0.0.1:8000 by default -> qemu:///system)
         │
         │  Redfish power / boot-device / virtual-media control
         ▼
@@ -62,7 +64,7 @@ sudo systemctl enable --now libvirtd
 sudo usermod -aG libvirt "$USER"
 ```
 
-> **Note for Ubuntu/Debian:** OVMF firmware paths are typically `/usr/share/OVMF/OVMF_CODE_4M.fd` and `/usr/share/OVMF/OVMF_VARS_4M.fd`. Update `paths.ovmf_code` and `paths.ovmf_vars` in `config/nodes.yml` accordingly.
+> **OVMF paths:** `config/nodes.yml` defaults to the RHEL 9 / Fedora paths (`/usr/share/edk2/ovmf/OVMF_CODE.fd`, `OVMF_VARS.fd`). With `paths.ovmf_auto: true` (default), `render-lab.py` keeps those if installed; otherwise it picks the first installed known pair, including Debian/Ubuntu `/usr/share/OVMF/OVMF_CODE_4M.fd` + `OVMF_VARS_4M.fd`. `make check` prints the pair it found and the matching config lines. Set `ovmf_auto: false` to force the configured paths.
 
 ### `sushy-tools` (Redfish Virtual BMC)
 Choose either a local Python venv or Podman:
@@ -71,6 +73,7 @@ Choose either a local Python venv or Podman:
   ```bash
   podman build -t localhost/ocp-virtual-metal-lab-sushy:latest -f sushy/Containerfile.sushy sushy/
   ```
+  The image pins its base image by digest and its Python packages to exact versions. `run-sushy-podman.sh` uses `--pull=never`, so on an air-gapped host build the image elsewhere and move it with `podman save` / `podman load`.
 
 Verify prerequisites at any time:
 ```bash
@@ -103,7 +106,7 @@ make down PURGE=1
 ```
 
 ### Dry-Run Mode (No KVM/libvirt Required)
-All lifecycle scripts support `--dry-run` for CI or non-KVM hosts:
+All lifecycle scripts support `--dry-run` for CI or non-KVM hosts. Dry-run is read-only: it renders into a temporary directory that is removed on exit and writes nothing to `generated/`, libvirt, or the disk directories.
 ```bash
 ./scripts/lab-up.sh --dry-run
 ./scripts/lab-reset.sh --dry-run --boot-mode bios
@@ -119,7 +122,12 @@ All lifecycle scripts support `--dry-run` for CI or non-KVM hosts:
 | `PROFILE` | `lightweight` | `lightweight` (2 vCPU / 4 GiB / 40 GiB), `ocp-full` (4 vCPU / 16 GiB / 120 GiB) | Laptop PXE testing vs full OpenShift install |
 | `BOOT_MODE` | `uefi` | `uefi` (OVMF), `bios` (SeaBIOS) | Test both UEFI and Legacy BIOS PXE flows |
 | `NETWORK_MODE` | `isolated` | `isolated`, `nat` | Pure air-gapped bridge vs outbound NAT |
-| `SUSHY_BIND` | `192.0.2.1` | `192.0.2.1`, `127.0.0.1` | Redfish BMC bind address |
+| `SUSHY_BIND` | `127.0.0.1` | `127.0.0.1`, `192.0.2.1` (needs Basic Auth) | Redfish BMC bind address |
+| `CONFIG` | `config/nodes.yml` | any lab config path | Alternate lab configuration (scripts also accept `--config` / `CONFIG_FILE`) |
+
+`NETWORK_MODE` and `SUSHY_BIND` are passed through only when you set them on the `make` command line. `make reset` and `make status` otherwise reuse the values recorded by the last render in `generated/.lab-options.json`, so a reset keeps the network mode and bind address chosen at `make up`.
+
+The `lightweight` profile is for PXE and discovery testing only and cannot run OpenShift. A real install needs `PROFILE=ocp-full` and enough host RAM (about 48 GiB for three 16 GiB nodes, plus the bastion).
 
 Examples:
 ```bash
@@ -138,20 +146,27 @@ make render PROFILE=ocp-full BOOT_MODE=uefi SUSHY_BIND=127.0.0.1
    - Set your `ocp-airgap` bastion IP to `192.0.2.1` and DHCP range to `192.0.2.100–192.0.2.150` (keeping `.21–.23` reserved for static node assignments).
    - Power on a node via `virsh start control-0` or Redfish:
      ```bash
-     curl -s http://192.0.2.1:8000/redfish/v1/Systems/11111111-1111-4111-8111-000000000001
+     curl -s http://127.0.0.1:8000/redfish/v1/Systems/11111111-1111-4111-8111-000000000001
      ```
    - The node boots from `network` first, loads the `ocp-airgap` iPXE menu and IPA discovery ramdisk, and POSTs its hardware report (with matching SMBIOS UUID `11111111-1111-4111-8111-000000000001` and MAC `52:54:00:aa:bb:01`) to `hw_collector`.
-2. **Import Virtual BMC Inventory into `ocp-metal-ui` / OpenShift Installer:**
-   - `generated/inventory/ocp-metal-ui-inventory.json` lists all 3 nodes with their deterministic `node_uuid`, `serial_number`, `mac_address`, `ip_address`, and Redfish `bmc_address`.
+2. **Lab inventory and OpenShift installer files:**
+   - `generated/inventory/ocp-metal-ui-inventory.json` lists all 3 nodes with their deterministic `node_uuid`, `serial_number`, `mac_address`, `ip_address`, and Redfish `bmc_address`. It is a lab inventory (`lab_inventory_version: "1.0"`), **not** a hardware-report 1.0 document, and `ocp-metal-ui` has no import for it today. The normal discovery path still applies: nodes PXE-boot, run discovery, and POST hardware reports to `hw_collector`, which can forward them to `ocp-metal-ui`.
+   - `ocp-metal-ui` Redfish BMC profiles require an `https://` base URL. sushy-emulator serves plain HTTP unless `SUSHY_EMULATOR_SSL_CERT` / `SUSHY_EMULATOR_SSL_KEY` are set, so using those profiles needs TLS on sushy (or a TLS proxy). Ironic-based installs can use the HTTP `redfish-virtualmedia+http://` address in `install-config.yaml`.
    - `generated/inventory/agent-config.yaml` and `generated/inventory/install-config.yaml` are pre-populated for the `192.0.2.0/24` lab. Replace the `CHANGE_ME_*` placeholders locally before running an install.
-3. **Optional Redfish Basic Auth:**
-   - Generate a local htpasswd file (ignored by git):
-     ```bash
-     htpasswd -B -c sushy/htpasswd lab-admin
-     ```
-   - Set `sushy.auth_enabled: true` and `sushy.auth_file` in `config/nodes.yml`, then re-run `make render`.
+3. **Redfish BMC exposure and Basic Auth:**
+   - By default sushy listens on `127.0.0.1:8000`, and `SUSHY_EMULATOR_ALLOWED_INSTANCES` limits it to the lab node UUIDs, so other libvirt domains on the host are hidden and denied.
+   - Binding `192.0.2.1` makes the BMC reachable from every lab VM. Rendering refuses a non-loopback bind without authentication unless you set `sushy.allow_unauthenticated: true` (isolated lab hosts only). `0.0.0.0` and `::` are rejected unless you pass `--allow-all-interfaces`.
+   - `sushy.auth_enabled: auto` turns on Basic Auth when `sushy.auth_file` exists. Create the file as described in `sushy/htpasswd.example` (mode 0640), then re-run `make render`. The Podman runner mounts that file read-only.
 
 ---
+
+## Prototype status and known limitations
+
+- **Not boot-tested:** no VM has been started from these definitions on a real KVM/libvirt host yet. Lifecycle behaviour was tested with a mock `virsh`.
+- **Validation is local only:** there is no CI workflow yet because this repository has no remote. Run `make test` and `make lint` before sharing changes. Add a workflow (pytest, shellcheck, dry-runs, gitleaks, libvirt RNG validation) when a remote exists.
+- **UEFI NVRAM:** domains leave the `<nvram>` path empty so libvirt uses `/var/lib/libvirt/qemu/nvram`, which it labels correctly. A custom directory (`nvram_custom_dir: true`) must be owned by qemu and labelled (for example `restorecon -Rv`).
+- **NIC naming:** `agent-config.yaml` assumes the virtio NIC is `enp1s0`, which is typical for q35. Confirm on the first real boot.
+- **Container user:** the sushy container runs as root by default because the system libvirt socket usually requires it. Build with `--build-arg SUSHY_UID=<uid>` and run with `SUSHY_USER=<uid>:<gid>` to drop privileges where the socket allows it.
 
 ## Validation & Linting
 

@@ -3,9 +3,12 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+# shellcheck source=scripts/lib-lab.sh
+# shellcheck disable=SC2034  # option variables are read by lib-lab.sh
+source "${SCRIPT_DIR}/lib-lab.sh"
 
 PYTHON_BIN="${PYTHON_BIN:-python3}"
-CONFIG_FILE="${REPO_ROOT}/config/nodes.yml"
+CONFIG_FILE="${CONFIG_FILE:-${REPO_ROOT}/config/nodes.yml}"
 OUTPUT_DIR="${REPO_ROOT}/generated"
 LIBVIRT_URI="${LIBVIRT_URI:-qemu:///system}"
 PROFILE=""
@@ -21,18 +24,19 @@ usage() {
 Usage: lab-up.sh [options]
 
 Renders lab definitions, defines and starts the isolated ocp-pxe libvirt
-network, creates qcow2 node disks, defines the 3 virtual bare-metal domains,
-and optionally starts sushy-emulator.
+network, creates qcow2 node disks, defines the virtual bare-metal domains,
+and optionally starts sushy-emulator. Safe to run repeatedly.
 
 Options:
-  --dry-run                Print commands without modifying libvirt or disks
+  --dry-run                Print commands without modifying libvirt, disks, or generated/
+  --config FILE            Lab configuration (default: config/nodes.yml; env CONFIG_FILE)
   --profile PROFILE        Sizing profile: lightweight | ocp-full
   --boot-mode MODE         Firmware mode: uefi | bios
   --network-mode MODE      Network mode: isolated | nat
-  --sushy-bind IP          sushy-emulator listen IP (e.g. 192.0.2.1 or 127.0.0.1)
+  --sushy-bind IP          sushy-emulator listen IP (default 127.0.0.1; 192.0.2.1 needs auth)
   --output-dir DIR         Output directory for rendered artifacts
   --no-sushy               Skip starting sushy-emulator
-  --start-vms              Power on VMs immediately after defining them
+  --start-vms              Power on VMs that are not already running
   -h, --help               Show this help
 EOF
 }
@@ -40,11 +44,12 @@ EOF
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) DRY_RUN=1; shift ;;
-    --profile) PROFILE="$2"; shift 2 ;;
-    --boot-mode) BOOT_MODE="$2"; shift 2 ;;
-    --network-mode) NETWORK_MODE="$2"; shift 2 ;;
-    --sushy-bind) SUSHY_BIND="$2"; shift 2 ;;
-    --output-dir) OUTPUT_DIR="$2"; shift 2 ;;
+    --config) require_value "$1" "$#"; CONFIG_FILE="$2"; shift 2 ;;
+    --profile) require_value "$1" "$#"; PROFILE="$2"; shift 2 ;;
+    --boot-mode) require_value "$1" "$#"; BOOT_MODE="$2"; shift 2 ;;
+    --network-mode) require_value "$1" "$#"; NETWORK_MODE="$2"; shift 2 ;;
+    --sushy-bind) require_value "$1" "$#"; SUSHY_BIND="$2"; shift 2 ;;
+    --output-dir) require_value "$1" "$#"; OUTPUT_DIR="$2"; shift 2 ;;
     --no-sushy) NO_SUSHY=1; shift ;;
     --start-vms) START_VMS=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -52,96 +57,133 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-run_cmd() {
-  if [[ "${DRY_RUN}" -eq 1 ]]; then
-    printf '[dry-run]'
-    printf ' %q' "$@"
-    printf '
-'
-  else
-    "$@"
-  fi
-}
+lab_load_meta
+lab_render
+NET_XML="${RENDER_DIR}/libvirt/network-${NET_NAME}.xml"
 
-render_args=(
-  "${REPO_ROOT}/scripts/render-lab.py"
-  --config "${CONFIG_FILE}"
-  --output-dir "${OUTPUT_DIR}"
-)
-[[ -n "${PROFILE}" ]] && render_args+=(--profile "${PROFILE}")
-[[ -n "${BOOT_MODE}" ]] && render_args+=(--boot-mode "${BOOT_MODE}")
-[[ -n "${NETWORK_MODE}" ]] && render_args+=(--network-mode "${NETWORK_MODE}")
-[[ -n "${SUSHY_BIND}" ]] && render_args+=(--sushy-bind "${SUSHY_BIND}")
-
-echo "==> Rendering lab artifacts into ${OUTPUT_DIR}"
-"${PYTHON_BIN}" "${render_args[@]}"
-
-mapfile -t lab_meta < <("${PYTHON_BIN}" - "${OUTPUT_DIR}/inventory/ocp-metal-ui-inventory.json" "${CONFIG_FILE}" <<'PY'
-import json, sys, yaml
-inv = json.load(open(sys.argv[1], encoding="utf-8"))
-cfg = yaml.safe_load(open(sys.argv[2], encoding="utf-8"))
-print(inv["network"]["name"])
-print(cfg["paths"]["disk_dir"])
-print(cfg["paths"]["nvram_dir"])
-for node in inv["nodes"]:
-    print(f"NODE:{node['name']}:{node['hardware']['disk_gib']}")
-PY
-)
-
-NET_NAME="${lab_meta[0]}"
-DISK_DIR="${lab_meta[1]}"
-NVRAM_DIR="${lab_meta[2]}"
-
-echo "==> Ensuring libvirt network '${NET_NAME}' is defined and active"
+echo "==> Ensuring libvirt network '${NET_NAME}' is defined, current, and active"
 if [[ "${DRY_RUN}" -eq 1 ]]; then
-  run_cmd virsh --connect "${LIBVIRT_URI}" net-define "${OUTPUT_DIR}/libvirt/network-${NET_NAME}.xml"
+  echo "[dry-run] verify network '${NET_NAME}' UUID is ${NET_UUID} (refuse if another network owns the name)"
+  echo "[dry-run] compare live network XML with rendered XML; redefine if mode/bridge/subnet changed"
+  run_cmd virsh --connect "${LIBVIRT_URI}" net-define "${NET_XML}"
   run_cmd virsh --connect "${LIBVIRT_URI}" net-autostart "${NET_NAME}"
   run_cmd virsh --connect "${LIBVIRT_URI}" net-start "${NET_NAME}"
 else
-  if ! virsh --connect "${LIBVIRT_URI}" net-info "${NET_NAME}" >/dev/null 2>&1; then
-    virsh --connect "${LIBVIRT_URI}" net-define "${OUTPUT_DIR}/libvirt/network-${NET_NAME}.xml"
+  if ! command -v virsh >/dev/null 2>&1; then
+    echo "ERROR: virsh not found in PATH" >&2
+    exit 1
   fi
-  virsh --connect "${LIBVIRT_URI}" net-autostart "${NET_NAME}" >/dev/null
-  if ! virsh --connect "${LIBVIRT_URI}" net-list --name | grep -qx "${NET_NAME}"; then
-    virsh --connect "${LIBVIRT_URI}" net-start "${NET_NAME}"
+  if network_exists "${NET_NAME}"; then
+    assert_network_owned "${NET_NAME}" "${NET_UUID}"
+    live_xml="$(virsh_lab net-dumpxml --inactive "${NET_NAME}" 2>/dev/null || virsh_lab net-dumpxml "${NET_NAME}")"
+    want_xml="$(cat "${NET_XML}")"
+    # Compare the parts this lab controls; libvirt adds defaults such as bridge MAC.
+    drift=0
+    live_bridge="$(sed -n "s/.*<bridge name='\([^']*\)'.*/\1/p" <<<"${live_xml}" | head -n1)"
+    want_bridge="$(sed -n "s/.*<bridge name='\([^']*\)'.*/\1/p" <<<"${want_xml}" | head -n1)"
+    live_fwd="$(sed -n "s/.*<forward mode='\([^']*\)'.*/\1/p" <<<"${live_xml}" | head -n1)"
+    want_fwd="$(sed -n "s/.*<forward mode='\([^']*\)'.*/\1/p" <<<"${want_xml}" | head -n1)"
+    live_ip="$(sed -n "s/.*<ip address='\([^']*\)' netmask='\([^']*\)'.*/\1\/\2/p" <<<"${live_xml}" | head -n1)"
+    want_ip="$(sed -n "s/.*<ip address='\([^']*\)' netmask='\([^']*\)'.*/\1\/\2/p" <<<"${want_xml}" | head -n1)"
+    [[ "${live_bridge}" == "${want_bridge}" ]] || drift=1
+    [[ "${live_fwd}" == "${want_fwd}" ]] || drift=1
+    [[ "${live_ip}" == "${want_ip}" ]] || drift=1
+    if grep -q '<dhcp' <<<"${live_xml}"; then
+      echo "WARN: live network '${NET_NAME}' has a <dhcp> block; redefining without it." >&2
+      drift=1
+    fi
+    if [[ "${drift}" -eq 1 ]]; then
+      echo "    Network '${NET_NAME}' differs from rendered definition (mode ${LAB_NET_MODE}); redefining."
+      virsh_lab net-destroy "${NET_NAME}" >/dev/null 2>&1 || true
+      virsh_lab net-undefine "${NET_NAME}"
+      virsh_lab net-define "${NET_XML}"
+    else
+      echo "    Network '${NET_NAME}' already matches the rendered definition."
+    fi
+  else
+    virsh_lab net-define "${NET_XML}"
+  fi
+  virsh_lab net-autostart "${NET_NAME}" >/dev/null
+  if ! virsh_lab net-list --name | grep -qx "${NET_NAME}"; then
+    virsh_lab net-start "${NET_NAME}"
   fi
 fi
 
 echo "==> Preparing storage directories and virtual bare-metal nodes"
-run_cmd mkdir -p "${DISK_DIR}" "${NVRAM_DIR}"
+run_cmd mkdir -p "${DISK_DIR}"
+if grep -q "<nvram template='[^']*'>" "${RENDER_DIR}/libvirt/domains/"*.xml 2>/dev/null; then
+  # Custom NVRAM directory: create it like libvirt's default (qemu-owned, labelled).
+  run_cmd mkdir -p "${NVRAM_DIR}"
+  if command -v restorecon >/dev/null 2>&1; then
+    run_cmd restorecon -R "${NVRAM_DIR}"
+  fi
+fi
 
-for entry in "${lab_meta[@]:3}"; do
-  IFS=':' read -r _tag node_name disk_gib <<< "${entry}"
+for entry in "${LAB_NODES[@]}"; do
+  IFS='|' read -r node_name node_uuid boot_mode disk_gib <<<"${entry}"
   disk_path="${DISK_DIR}/${node_name}.qcow2"
-  domain_xml="${OUTPUT_DIR}/libvirt/domains/${node_name}.xml"
+  domain_xml="${RENDER_DIR}/libvirt/domains/${node_name}.xml"
 
-  if [[ "${DRY_RUN}" -eq 1 || ! -f "${disk_path}" ]]; then
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    echo "[dry-run] verify domain '${node_name}' UUID is ${node_uuid} if it already exists"
     run_cmd qemu-img create -f qcow2 "${disk_path}" "${disk_gib}G"
+    run_cmd virsh --connect "${LIBVIRT_URI}" define "${domain_xml}"
+    if [[ "${START_VMS}" -eq 1 ]]; then
+      echo "[dry-run] start '${node_name}' only if it is not already running"
+    fi
+    continue
+  fi
+
+  assert_domain_owned "${node_name}" "${node_uuid}"
+
+  if [[ ! -f "${disk_path}" ]]; then
+    qemu-img create -f qcow2 "${disk_path}" "${disk_gib}G"
   else
     echo "    Disk already exists: ${disk_path} (use lab-reset.sh to wipe)"
   fi
 
-  run_cmd virsh --connect "${LIBVIRT_URI}" define "${domain_xml}"
+  virsh_lab define "${domain_xml}"
 
   if [[ "${START_VMS}" -eq 1 ]]; then
-    run_cmd virsh --connect "${LIBVIRT_URI}" start "${node_name}"
+    state="$(virsh_lab domstate "${node_name}" 2>/dev/null || echo unknown)"
+    if [[ "${state}" == "running" ]]; then
+      echo "    '${node_name}' is already running."
+    else
+      virsh_lab start "${node_name}"
+    fi
   fi
 done
 
 if [[ "${NO_SUSHY}" -eq 0 ]]; then
-  echo "==> Starting sushy-emulator Redfish Virtual BMC"
-  if command -v sushy-emulator >/dev/null 2>&1; then
-    run_cmd sushy-emulator --config "${OUTPUT_DIR}/sushy/sushy-emulator.conf" &
-    echo "    sushy-emulator launched in background."
-  elif command -v podman >/dev/null 2>&1 || [[ "${DRY_RUN}" -eq 1 ]]; then
+  echo "==> Ensuring sushy-emulator Redfish Virtual BMC is running"
+  conf="${OUTPUT_DIR}/sushy/sushy-emulator.conf"
+  pidfile="$(sushy_pid_file)"
+  if [[ "${DRY_RUN}" -eq 0 ]] && sushy_pid_alive; then
+    echo "    sushy-emulator already running (pid ${SUSHY_PID}); not starting another."
+  elif command -v sushy-emulator >/dev/null 2>&1; then
     if [[ "${DRY_RUN}" -eq 1 ]]; then
-      "${REPO_ROOT}/sushy/run-sushy-podman.sh" --dry-run --config "${OUTPUT_DIR}/sushy/sushy-emulator.conf"
+      echo "[dry-run] start sushy-emulator unless ${pidfile} names a live process"
+      run_cmd sushy-emulator --config "${conf}"
+      echo "[dry-run] would start sushy-emulator (log: ${OUTPUT_DIR}/state/sushy-emulator.log)"
     else
-      "${REPO_ROOT}/sushy/run-sushy-podman.sh" --config "${OUTPUT_DIR}/sushy/sushy-emulator.conf"
+      mkdir -p "${OUTPUT_DIR}/state"
+      nohup sushy-emulator --config "${conf}" \
+        >>"${OUTPUT_DIR}/state/sushy-emulator.log" 2>&1 </dev/null &
+      echo "$!" >"${pidfile}"
+      echo "    sushy-emulator started (pid $!, log ${OUTPUT_DIR}/state/sushy-emulator.log)."
+      echo "    For a managed service, install ${OUTPUT_DIR}/sushy/sushy-emulator.service instead."
     fi
+  elif command -v podman >/dev/null 2>&1 || [[ "${DRY_RUN}" -eq 1 ]]; then
+    podman_args=(--config "${conf}")
+    [[ "${DRY_RUN}" -eq 1 ]] && podman_args+=(--dry-run)
+    "${REPO_ROOT}/sushy/run-sushy-podman.sh" "${podman_args[@]}"
   else
     echo "WARN: Neither sushy-emulator nor podman found; skipping Redfish BMC startup." >&2
   fi
 fi
 
-echo "==> Lab up complete. Inventory written to ${OUTPUT_DIR}/inventory/ocp-metal-ui-inventory.json"
+if [[ "${DRY_RUN}" -eq 1 ]]; then
+  echo "==> Dry run complete (no changes made)."
+else
+  echo "==> Lab up complete. Inventory written to ${OUTPUT_DIR}/inventory/ocp-metal-ui-inventory.json"
+fi

@@ -1,10 +1,11 @@
 # Rendered by scripts/render-lab.py for sushy-emulator (sushy-tools).
-# Redfish Virtual BMC exposing libvirt domains as bare-metal Systems.
+# Redfish Virtual BMC exposing the lab's libvirt domains as bare-metal Systems.
 
 SUSHY_EMULATOR_LISTEN_IP = {{ sushy.listen_ip | tojson }}
 SUSHY_EMULATOR_LISTEN_PORT = {{ sushy.listen_port }}
 
-# Optional TLS: provide cert/key paths for HTTPS Redfish in non-loopback setups.
+# Optional TLS: provide cert/key paths for HTTPS Redfish. ocp-metal-ui Redfish BMC
+# profiles require an https:// baseUrl, so set these before using that feature.
 SUSHY_EMULATOR_SSL_CERT = None
 SUSHY_EMULATOR_SSL_KEY = None
 
@@ -12,23 +13,36 @@ SUSHY_EMULATOR_SSL_KEY = None
 SUSHY_EMULATOR_OS_CLOUD = None
 SUSHY_EMULATOR_LIBVIRT_URI = {{ sushy.libvirt_uri | tojson }}
 
-# Allow Redfish clients (OpenShift Ironic / ocp-metal-ui) to set PXE/HDD boot target.
+# Allow Redfish clients (OpenShift Ironic / bastion tooling) to set PXE/HDD boot target.
 SUSHY_EMULATOR_IGNORE_BOOT_DEVICE = {{ 'True' if sushy.ignore_boot_device else 'False' }}
 
+{% if sushy.restrict_to_lab_nodes %}
+# Only these libvirt domains (by UUID) are visible and controllable over Redfish.
+# Requests that address a domain by name instead of UUID are denied as well.
+SUSHY_EMULATOR_ALLOWED_INSTANCES = {
+{% for node in nodes %}
+    {{ node.uuid | tojson }},
+{% endfor %}
+}
+{% endif %}
+
 # Boot loader mapping for UEFI and Legacy BIOS switching via Redfish.
+# Shape required by sushy-tools: {boot_mode: {arch: loader_path}}.
 SUSHY_EMULATOR_BOOT_LOADER_MAP = {
-    'boot_loader': {
-        'UEFI': {
-            'x86_64': {{ paths.ovmf_code | tojson }},
-        },
-        'Legacy': {
-            'x86_64': None,
-        },
-    }
+    'UEFI': {
+        'x86_64': {{ paths.ovmf_code | tojson }},
+    },
+    'Legacy': {
+        'x86_64': None,
+    },
 }
 
+# NVRAM templates sushy-tools applies when Redfish changes boot mode / secure boot.
+SUSHY_EMULATOR_SECURE_BOOT_ENABLED_NVRAM = {{ paths.ovmf_vars_secboot | tojson }}
+SUSHY_EMULATOR_SECURE_BOOT_DISABLED_NVRAM = {{ paths.ovmf_vars | tojson }}
+
 # Optional HTTP Basic Auth using an htpasswd file (never hardcode passwords here).
-# Generate locally with: htpasswd -B -c /etc/sushy-emulator/htpasswd lab-admin
+# See sushy/htpasswd.example for how to create one.
 {% if sushy.auth_enabled %}
 SUSHY_EMULATOR_AUTH_FILE = {{ sushy.auth_file | tojson }}
 {% else %}

@@ -34,3 +34,28 @@ def test_no_do_not_publish_violations(repo_root: Path) -> None:
                 rel = path.relative_to(repo_root)
                 hits.append(f"{rel}: [{label}] {match.group(0)!r}")
     assert not hits, "Public hygiene violations found:\n" + "\n".join(hits)
+
+
+def test_commit_metadata_uses_noreply_and_is_clean(repo_root: Path) -> None:
+    """N10: scan git history author/committer emails and messages too."""
+    import shutil
+    import subprocess
+
+    import pytest
+
+    if shutil.which("git") is None or not (repo_root / ".git").exists():
+        pytest.skip("not a git checkout")
+    res = subprocess.run(
+        ["git", "-C", str(repo_root), "log", "--format=%an <%ae>%n%cn <%ce>%n%B"],
+        capture_output=True, text=True, check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    emails = [
+        line for line in res.stdout.splitlines()
+        if line.endswith(">") and "<" in line
+    ]
+    assert emails
+    for line in emails:
+        assert line.endswith("<ReapeRMF@users.noreply.github.com>"), line
+    for label, pattern in FORBIDDEN_PATTERNS:
+        assert not pattern.search(res.stdout), label
