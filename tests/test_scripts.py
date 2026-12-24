@@ -20,7 +20,7 @@ def _all_shell_scripts(repo_root: Path) -> list[Path]:
 
 def test_bash_syntax_all_scripts(repo_root: Path) -> None:
     scripts = _all_shell_scripts(repo_root)
-    assert len(scripts) == 7
+    assert len(scripts) == 8
     for script in scripts:
         res = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True, check=False)
         assert res.returncode == 0, f"bash -n failed for {script}: {res.stderr}"

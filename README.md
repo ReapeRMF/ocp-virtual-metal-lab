@@ -234,7 +234,7 @@ make render PROFILE=ocp-full BOOT_MODE=uefi SUSHY_BIND=127.0.0.1
 - **Not boot-tested:** no VM has been started from these definitions on a real KVM/libvirt host yet. Lifecycle behaviour was tested with a mock `virsh`.
 - **Validation is local only:** there is no CI workflow yet. Run `make test` and `make lint` before sharing changes. Add a workflow (pytest, shellcheck, dry-runs, gitleaks, libvirt RNG validation) when a remote exists.
 - **UEFI NVRAM:** domains leave the `<nvram>` path empty so libvirt uses `/var/lib/libvirt/qemu/nvram`, which it labels correctly. A custom directory (`nvram_custom_dir: true`) must be owned by qemu and labelled (for example `restorecon -Rv`).
-- **NIC naming:** `agent-config.yaml` assumes the virtio NIC is `enp1s0`, which is typical for q35. Confirm on the first real boot.
+- **NIC naming:** `agent-config.yaml` uses `cluster.nic_name` (default `enp1s0`, the typical virtio NIC name on q35; a node can override it with its own `nic_name`). Confirm on the first real boot and change the config value if the guest names the NIC differently.
 - **Container user:** the sushy container runs as root by default because the system libvirt socket usually requires it. Build with `--build-arg SUSHY_UID=<uid>` and run with `SUSHY_USER=<uid>:<gid>` to drop privileges where the socket allows it.
 
 ## Validation & Linting
