@@ -13,6 +13,9 @@ cluster:
   # Placeholder only — replace locally when running an actual OpenShift install
   pull_secret_placeholder: '{"auths":{"registry.example.internal:8443":{"auth":"CHANGE_ME_BASE64_AUTH"}}}'
   ssh_key_placeholder: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExamplePlaceholderKeyDoNotUseInProduction lab@example.internal'
+  # Guest NIC name written to agent-config.yaml. enp1s0 is the typical virtio
+  # name on q35. Override per node with nic_name on that node.
+  nic_name: enp1s0
 
 network:
   name: ocp-pxe

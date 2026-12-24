@@ -21,6 +21,7 @@ MAC_RE = re.compile(r"^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$")
 # Names become file names, virsh arguments, and glob patterns, so keep them strict.
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 SERIAL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")
+NIC_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,14}$")
 VALID_BOOT_MODES = ("uefi", "bios")
 VALID_NETWORK_MODES = ("isolated", "nat")
 VALID_ROLES = ("master", "worker")
@@ -266,6 +267,12 @@ def validate_and_resolve(
         node["memory_mib"] = int(node.get("memory_mib", prof["memory_mib"]))
         node["disk_gib"] = int(node.get("disk_gib", prof["disk_gib"]))
         node["root_device"] = str(node.get("root_device", "/dev/vda"))
+        # NIC name inside the guest as seen by the agent installer. Default is the
+        # typical virtio name on q35; override per node or with cluster.nic_name.
+        nic_name = str(node.get("nic_name", cluster.get("nic_name", "enp1s0")))
+        if not NIC_NAME_RE.match(nic_name):
+            raise ValueError(f"Invalid nic_name {nic_name!r} on node {name!r}")
+        node["nic_name"] = nic_name
         serial = str(node.get("serial", name))
         if not SERIAL_RE.match(serial):
             raise ValueError(f"Invalid serial {serial!r} on node {name!r}")

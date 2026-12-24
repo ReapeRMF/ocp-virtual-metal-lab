@@ -12,11 +12,11 @@ hosts:
     rootDeviceHints:
       deviceName: {{ node.root_device }}
     interfaces:
-      - name: enp1s0
+      - name: {{ node.nic_name }}
         macAddress: {{ node.mac }}
     networkConfig:
       interfaces:
-        - name: enp1s0  # typical virtio NIC name on q35; confirm on first real boot
+        - name: {{ node.nic_name }}  # default enp1s0: typical virtio NIC name on q35; set nic_name per node or cluster.nic_name
           type: ethernet
           state: up
           mac-address: {{ node.mac }}
@@ -34,5 +34,5 @@ hosts:
         config:
           - destination: 0.0.0.0/0
             next-hop-address: {{ network.gateway }}
-            next-hop-interface: enp1s0
+            next-hop-interface: {{ node.nic_name }}
 {% endfor %}
